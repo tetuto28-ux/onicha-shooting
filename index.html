@@ -1140,6 +1140,7 @@
   <div id="gameover">
     <div id="newRecord" class="new-record">🎉 NEW RECORD! 🎉</div>
     <div id="survivalLabel" class="survival-label"></div>
+    <div id="cloneResult" style="display:none;font-size:13px;color:#ff6b35;font-weight:900;margin-bottom:6px;font-family:'Hiragino Maru Gothic ProN',sans-serif;"></div>
     <div class="go-title">GAME OVER</div>
     <div class="go-diff">難易度: <span id="diffShown">ふつう</span></div>
     <div class="go-score" id="finalScore">0</div>
@@ -1323,7 +1324,7 @@
   // 実画面のサイズを取得して、座標系もそれに合わせる
   let STAGE_W = 420;
   let STAGE_H = 900;
-  const GAME_TIME = 30;
+  const GAME_TIME = 90;
   const PLAYER_SPEED = 6.5;
   const BULLET_SPEED = 11;
   const BULLET_COOLDOWN = 220;
@@ -1331,6 +1332,11 @@
   const SPAWN_INTERVAL_MIN = 320;
   const ENEMY_SPEED_START = 1.6;
   const ENEMY_SPEED_MAX = 4.8;
+
+  // クローン＆ラスボス
+  const BOSS_THRESHOLD = 100;      // 100体倒すとラスボス出現
+  const MAX_VISUAL_CLONES = 25;    // 画面上に表示するクローンの最大数
+  const CLONE_SHOOT_COOLDOWN = 500; // クローン軍団の一斉射撃間隔(ms)
 
   const canvas = document.getElementById('game');
   const ctx = canvas.getContext('2d');
@@ -1382,6 +1388,13 @@
   let powerupTimer = 0;    // 鬼みくじ（3連射）の残り時間
   let invincibleUntil = 0; // 無敵時間
   let onippiSpawned = false;
+
+  // クローン軍団 & ラスボス
+  let clones = [];            // 表示用クローン配列
+  let killCount = 0;          // 累計撃破数（クローン数と連動）
+  let boss = null;            // ラスボスオブジェクト
+  let bossBattleActive = false; // ラスボス戦中フラグ
+  let lastCloneShot = 0;      // クローン最終射撃時刻
 
   // 設定
   const COMBO_TIMEOUT = 1500;   // 1.5秒で切れる
@@ -1505,6 +1518,11 @@
     powerupTimer = 0;
     invincibleUntil = 0;
     onippiSpawned = false;
+    clones = [];
+    killCount = 0;
+    boss = null;
+    bossBattleActive = false;
+    lastCloneShot = 0;
     updateHUD();
   }
 
@@ -1686,6 +1704,56 @@
     popText('おにっぴ参戦！', STAGE_W/2, STAGE_H/2, '#1e88e5', 60);
   }
 
+  function getCloneSlot(idx) {
+    const scale = Math.min(STAGE_W / 420, STAGE_H / 900);
+    const perRow = 5;
+    const row = Math.floor(idx / perRow);
+    const col = idx % perRow;
+    return {
+      dx: (col - 2) * 40 * scale,
+      dy: (row + 1) * 46 * scale
+    };
+  }
+
+  function spawnClone() {
+    if (clones.length >= MAX_VISUAL_CLONES) return;
+    const slot = getCloneSlot(clones.length);
+    clones.push({
+      dx: slot.dx,
+      dy: slot.dy,
+      bob: Math.random() * Math.PI * 2
+    });
+  }
+
+  function spawnBoss() {
+    if (boss) return;
+    bossBattleActive = true;
+    // 通常の敵を全て消去
+    enemies = [];
+    items = [];
+    const scale = Math.min(STAGE_W / 420, STAGE_H / 900);
+    const hp = Math.round(300 * difficulty.hpMul);
+    boss = {
+      x: STAGE_W / 2,
+      y: -150,
+      targetY: STAGE_H * 0.22,
+      w: 130 * scale,
+      h: 160 * scale,
+      hp: hp,
+      maxHp: hp,
+      vx: 1.8,
+      vy: 0,
+      arriving: true,
+      phase: 1,
+      fireTimer: 0,
+      fireCooldown: 2000,
+      hitFlash: 0,
+      rot: 0,
+      moveAngle: 0
+    };
+    popText('ラスボス登場！！', STAGE_W / 2, STAGE_H * 0.45, '#ff1744', 34);
+  }
+
   function popText(text, x, y, color, size) {
     popups.push({
       text, x, y, color,
@@ -1726,8 +1794,9 @@
     if (lives <= 0) gameOver(false);  // 死亡
   }
 
-  function gameOver(survived) {
+  function gameOver(survived, bossVictory) {
     // survived: true=時間切れまで生き残った, false=ライフ0で死亡
+    // bossVictory: true=ラスボス撃破
     state = 'gameover';
     document.getElementById('finalScore').textContent = score;
 
@@ -1790,12 +1859,29 @@
     // 生存／死亡の表示
     const survivalEl = document.getElementById('survivalLabel');
     if (survivalEl) {
-      if (survived) {
+      if (bossVictory) {
+        survivalEl.textContent = '👑 ラスボス撃破！！';
+        survivalEl.style.color = '#ff1744';
+        survivalEl.style.fontSize = '22px';
+      } else if (survived) {
         survivalEl.textContent = '🏆 守りきった！';
         survivalEl.style.color = '#43a047';
+        survivalEl.style.fontSize = '';
       } else {
         survivalEl.textContent = '💔 やられた…';
         survivalEl.style.color = '#d32f2f';
+        survivalEl.style.fontSize = '';
+      }
+    }
+
+    // ラスボス撃破時はクローン数も表示
+    const cloneResultEl = document.getElementById('cloneResult');
+    if (cloneResultEl) {
+      if (killCount > 0) {
+        cloneResultEl.textContent = `お兄ちゃん軍団: ${killCount}体`;
+        cloneResultEl.style.display = 'block';
+      } else {
+        cloneResultEl.style.display = 'none';
       }
     }
 
@@ -1966,7 +2052,170 @@
     }
   }
 
+  function drawClone(c) {
+    const scale = Math.min(STAGE_W / 420, STAGE_H / 900);
+    const cw = 44 * scale;
+    const ch = 44 * scale;
+    const cx = player.x + c.dx;
+    const cy = player.y + c.dy;
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.rotate(Math.sin(c.bob) * 0.06);
+    ctx.globalAlpha = 0.82;
+    if (hikakinImg.complete && hikakinImg.naturalWidth > 0) {
+      const imgRatio = hikakinImg.naturalHeight / hikakinImg.naturalWidth;
+      const dw = cw * 1.1;
+      const dh = dw * imgRatio;
+      ctx.drawImage(hikakinImg, -dw / 2, -dh / 2, dw, dh);
+    } else {
+      ctx.fillStyle = '#fdd7a8';
+      ctx.beginPath(); ctx.arc(0, -6, 14 * scale, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#222';
+      ctx.fillRect(-12 * scale, 8 * scale, 24 * scale, 24 * scale);
+    }
+    ctx.globalAlpha = 1;
+    ctx.restore();
+  }
+
+  function drawBoss() {
+    const b = boss;
+    const t = performance.now() / 400;
+    ctx.save();
+    ctx.translate(b.x, b.y);
+    ctx.rotate(b.rot);
+
+    // 後光（赤いオーラ）
+    const aura = b.phase >= 2 ? 0.55 : 0.35;
+    const grd = ctx.createRadialGradient(0, 0, b.w * 0.4, 0, 0, b.w * 1.2);
+    grd.addColorStop(0, `rgba(255,23,68,${aura})`);
+    grd.addColorStop(1, 'rgba(255,23,68,0)');
+    ctx.fillStyle = grd;
+    ctx.fillRect(-b.w * 1.2, -b.h * 1.2, b.w * 2.4, b.h * 2.4);
+
+    // 本体（巨大な缶）
+    const darkColor = b.phase >= 3 ? '#7f0000' : (b.phase >= 2 ? '#b71c1c' : '#c62828');
+    const mainColor = b.phase >= 3 ? '#e53935' : (b.phase >= 2 ? '#ef5350' : '#f44336');
+
+    ctx.fillStyle = mainColor;
+    ctx.beginPath();
+    ctx.moveTo(-b.w / 2 + 4, -b.h / 2);
+    ctx.lineTo(b.w / 2 - 4, -b.h / 2 + 2);
+    ctx.lineTo(b.w / 2, b.h / 2 - 2);
+    ctx.lineTo(-b.w / 2 + 2, b.h / 2);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 4;
+    ctx.lineJoin = 'round';
+    ctx.stroke();
+
+    // 上下フチ
+    ctx.fillStyle = darkColor;
+    ctx.fillRect(-b.w / 2 + 4, -b.h / 2 + 4, b.w - 8, 12);
+    ctx.fillRect(-b.w / 2 + 4, b.h / 2 - 16, b.w - 8, 12);
+
+    // ラベル背景
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(-b.w / 2 + 8, -18, b.w - 16, 36);
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(-b.w / 2 + 8, -18, b.w - 16, 36);
+
+    // ラスボステキスト
+    ctx.fillStyle = '#b71c1c';
+    const scale = Math.min(STAGE_W / 420, STAGE_H / 900);
+    ctx.font = `900 ${14 * scale}px "Hiragino Maru Gothic ProN", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('ラスボス', 0, -6);
+    ctx.font = `900 ${10 * scale}px sans-serif`;
+    ctx.fillStyle = '#d32f2f';
+    ctx.fillText('COLA KING', 0, 10);
+
+    // ヒビ（フェーズ2以降）
+    if (b.phase >= 2) {
+      ctx.strokeStyle = 'rgba(0,0,0,0.6)';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(-b.w / 2 + 12, -b.h / 2 + 20);
+      ctx.lineTo(-b.w / 2 + 24, -b.h / 2 + 42);
+      ctx.lineTo(-b.w / 2 + 16, -b.h / 2 + 62);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.moveTo(b.w / 2 - 16, -b.h / 2 + 28);
+      ctx.lineTo(b.w / 2 - 30, -b.h / 2 + 52);
+      ctx.stroke();
+    }
+
+    // ヒットフラッシュ
+    if (b.hitFlash > 0) {
+      ctx.globalCompositeOperation = 'source-atop';
+      ctx.fillStyle = `rgba(255,255,255,${b.hitFlash / 8 * 0.9})`;
+      ctx.fillRect(-b.w / 2 - 6, -b.h / 2 - 6, b.w + 12, b.h + 12);
+      ctx.globalCompositeOperation = 'source-over';
+    }
+
+    ctx.restore();
+
+    // HPバー（Canvas上部に描画）
+    const barW = STAGE_W * 0.72;
+    const barX = (STAGE_W - barW) / 2;
+    const barY = 8;
+    const ratio = Math.max(0, b.hp / b.maxHp);
+    const hpColor = ratio > 0.5 ? '#ef5350' : (ratio > 0.25 ? '#ff6b35' : '#ffc107');
+
+    // バー背景
+    ctx.fillStyle = 'rgba(0,0,0,0.55)';
+    ctx.fillRect(barX - 2, barY - 2, barW + 4, 18);
+    ctx.fillStyle = 'rgba(74,40,24,0.4)';
+    ctx.fillRect(barX, barY, barW, 14);
+    // HP
+    ctx.fillStyle = hpColor;
+    ctx.fillRect(barX, barY, barW * ratio, 14);
+    // フチ
+    ctx.strokeStyle = '#ff6b35';
+    ctx.lineWidth = 1.5;
+    ctx.strokeRect(barX, barY, barW, 14);
+    // ラベル
+    ctx.fillStyle = '#fff';
+    ctx.font = `900 11px "Hiragino Maru Gothic ProN", sans-serif`;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('⚠ ラスボス HP', STAGE_W / 2, barY + 7);
+  }
+
   function drawBullet(b) {
+    // ラスボスの弾は赤いトゲ付き球
+    if (b.fromBoss) {
+      ctx.save();
+      ctx.translate(b.x, b.y);
+      const t = performance.now() / 80;
+      ctx.shadowColor = '#ff1744';
+      ctx.shadowBlur = 10;
+      ctx.fillStyle = '#ff1744';
+      ctx.beginPath();
+      ctx.arc(0, 0, b.w * 0.55, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#fff';
+      ctx.beginPath();
+      ctx.arc(-b.w * 0.15, -b.w * 0.15, b.w * 0.18, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.shadowBlur = 0;
+      ctx.restore();
+      return;
+    }
+    // クローン弾はオレンジ小型ボトル
+    if (b.fromClone) {
+      ctx.save();
+      ctx.translate(b.x, b.y);
+      ctx.fillStyle = '#ff6b35';
+      ctx.fillRect(-b.w * 0.4, -b.h * 0.5, b.w * 0.8, b.h);
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(-b.w * 0.25, -b.h * 0.5 - 2, b.w * 0.5, 4);
+      ctx.restore();
+      return;
+    }
     // おにっぴ弾は青い星
     if (b.fromOnippi) {
       ctx.save();
@@ -2281,6 +2530,11 @@
 
     const now = performance.now();
     timeLeft = GAME_TIME - (now - startTime) / 1000;
+    // ラスボス戦中はタイマーを止める（startTimeを毎フレーム後ろ倒し）
+    if (bossBattleActive) {
+      startTime += 16;
+      timeLeft = Math.max(1, timeLeft);
+    }
     if (timeLeft <= 0) { gameOver(true); return; }
 
     // パワーアップタイマー
@@ -2324,19 +2578,21 @@
       return b.y > -50 && b.y < STAGE_H + 50 && b.x > -50 && b.x < STAGE_W + 50;
     });
 
-    // 敵スポーン
-    const elapsed = (GAME_TIME - timeLeft) / GAME_TIME;
-    const baseInterval = SPAWN_INTERVAL_START - (SPAWN_INTERVAL_START - SPAWN_INTERVAL_MIN) * elapsed;
-    const interval = baseInterval * difficulty.spawnMul;
-    if (now - lastSpawn > interval) {
-      spawnEnemy();
-      lastSpawn = now;
-    }
+    // 敵スポーン（ラスボス戦中は停止）
+    if (!bossBattleActive) {
+      const elapsed = (GAME_TIME - timeLeft) / GAME_TIME;
+      const baseInterval = SPAWN_INTERVAL_START - (SPAWN_INTERVAL_START - SPAWN_INTERVAL_MIN) * elapsed;
+      const interval = baseInterval * difficulty.spawnMul;
+      if (now - lastSpawn > interval) {
+        spawnEnemy();
+        lastSpawn = now;
+      }
 
-    // アイテムスポーン
-    if (now - lastItemSpawn > ITEM_INTERVAL) {
-      spawnItem();
-      lastItemSpawn = now;
+      // アイテムスポーン
+      if (now - lastItemSpawn > ITEM_INTERVAL) {
+        spawnItem();
+        lastItemSpawn = now;
+      }
     }
 
     // 敵移動
@@ -2398,6 +2654,120 @@
       }
     }
 
+    // クローン軍団のボブアニメーション
+    clones.forEach(c => { c.bob += 0.07; });
+
+    // クローン一斉射撃（敵またはラスボスを狙う）
+    const cloneTargets = boss ? [boss] : enemies;
+    if (clones.length > 0 && cloneTargets.length > 0 && now - lastCloneShot > CLONE_SHOOT_COOLDOWN) {
+      const scale = Math.min(STAGE_W / 420, STAGE_H / 900);
+      // 最も前方（y最大）のターゲットを狙う
+      const target = cloneTargets.reduce((a, b) => b.y > a.y ? b : a);
+      clones.forEach(c => {
+        const cx = player.x + c.dx;
+        const cy = player.y + c.dy;
+        const dx = target.x - cx;
+        const dy = target.y - cy;
+        const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+        const sp = BULLET_SPEED * 0.75;
+        bullets.push({
+          x: cx, y: cy,
+          w: 16 * scale, h: 24 * scale,
+          vx: (dx / dist) * sp,
+          vy: (dy / dist) * sp,
+          fromClone: true
+        });
+      });
+      lastCloneShot = now;
+    }
+
+    // ラスボス動作
+    if (boss) {
+      const b = boss;
+      if (b.hitFlash > 0) b.hitFlash--;
+
+      // フェーズ更新
+      const hpRatio = b.hp / b.maxHp;
+      if (hpRatio <= 0.25 && b.phase < 3) {
+        b.phase = 3;
+        b.fireCooldown = 750;
+        popText('フェーズ3！', STAGE_W / 2, STAGE_H * 0.5, '#ff1744', 26);
+      } else if (hpRatio <= 0.5 && b.phase < 2) {
+        b.phase = 2;
+        b.fireCooldown = 1200;
+        popText('激怒！', STAGE_W / 2, STAGE_H * 0.5, '#ff6b35', 28);
+      }
+
+      if (b.arriving) {
+        // 登場：上から降りてくる
+        b.y += (b.targetY - b.y) * 0.04;
+        if (Math.abs(b.y - b.targetY) < 4) {
+          b.arriving = false;
+          b.y = b.targetY;
+        }
+      } else {
+        // 左右の正弦波移動
+        b.moveAngle += 0.018 + (b.phase - 1) * 0.006;
+        const amplitude = STAGE_W * 0.35;
+        b.x = STAGE_W / 2 + Math.sin(b.moveAngle) * amplitude;
+        // フェーズ2以上：上下にも揺れる
+        if (b.phase >= 2) {
+          b.y = b.targetY + Math.sin(b.moveAngle * 1.7) * (STAGE_H * 0.06);
+        }
+      }
+
+      // 弾発射
+      b.fireTimer += 16;
+      if (!b.arriving && b.fireTimer >= b.fireCooldown) {
+        b.fireTimer = 0;
+        const scale = Math.min(STAGE_W / 420, STAGE_H / 900);
+        const numWays = b.phase === 1 ? 3 : (b.phase === 2 ? 5 : 7);
+        for (let k = 0; k < numWays; k++) {
+          const angle = Math.PI / 2 + (k - (numWays - 1) / 2) * (Math.PI / (numWays + 2));
+          const sp = BULLET_SPEED * 0.65;
+          bullets.push({
+            x: b.x, y: b.y + b.h / 2,
+            w: 20 * scale, h: 28 * scale,
+            vx: Math.cos(angle) * sp,
+            vy: Math.sin(angle) * sp,
+            fromBoss: true
+          });
+        }
+      }
+
+      // 弾vs ラスボス当たり判定
+      for (let i = bullets.length - 1; i >= 0; i--) {
+        const bl = bullets[i];
+        if (bl.fromBoss) continue; // ボス自身の弾は除外
+        if (Math.abs(bl.x - b.x) < (bl.w + b.w) / 2 - 10 &&
+            Math.abs(bl.y - b.y) < (bl.h + b.h) / 2 - 10) {
+          bullets.splice(i, 1);
+          b.hp--;
+          b.hitFlash = 8;
+          for (let k = 0; k < 4; k++) {
+            const a = (Math.PI * 2 * k) / 4 + Math.random() * 0.5;
+            particles.push({
+              x: b.x + (Math.random() - 0.5) * b.w * 0.6,
+              y: b.y + (Math.random() - 0.5) * b.h * 0.6,
+              vx: Math.cos(a) * 3, vy: Math.sin(a) * 3 - 1,
+              life: 18, maxLife: 18, color: '#ff6b35', size: 3
+            });
+          }
+          if (b.hp <= 0) {
+            // ラスボス撃破！
+            explode(b.x, b.y, '#ff1744');
+            explode(b.x - 30, b.y + 20, '#ffc107');
+            explode(b.x + 30, b.y - 20, '#fff');
+            boss = null;
+            bossBattleActive = false;
+            gameOver(true, true);
+            return;
+          }
+          break;
+        }
+      }
+    }
+
     // 当たり判定（弾vs敵）
     for (let i = bullets.length - 1; i >= 0; i--) {
       for (let j = enemies.length - 1; j >= 0; j--) {
@@ -2442,6 +2812,18 @@
               popText(`+${gained}`, e.x, e.y, '#43a047', 22);
             }
             enemies.splice(j, 1);
+
+            // クローン追加 & ラスボス判定
+            killCount++;
+            spawnClone();
+            // マイルストーン表示
+            if (killCount === 10) popText('10体！仲間が増えた！', STAGE_W / 2, STAGE_H * 0.5, '#ff6b35', 20);
+            else if (killCount === 25) popText('25体！！', STAGE_W / 2, STAGE_H * 0.5, '#ff6b35', 22);
+            else if (killCount === 50) popText('50体！！！', STAGE_W / 2, STAGE_H * 0.5, '#ff6b35', 24);
+            else if (killCount === 75) popText('75体！あと少し！', STAGE_W / 2, STAGE_H * 0.5, '#ff1744', 24);
+            else if (killCount >= BOSS_THRESHOLD && !bossBattleActive) {
+              spawnBoss();
+            }
           }
           break;
         }
@@ -2472,6 +2854,17 @@
         items.splice(i, 1);
       }
       if (it.y > STAGE_H + 50) items.splice(i, 1);
+    }
+
+    // ラスボスの弾がプレイヤーに当たる
+    for (let i = bullets.length - 1; i >= 0; i--) {
+      const bl = bullets[i];
+      if (!bl.fromBoss) continue;
+      if (Math.abs(bl.x - player.x) < (bl.w + player.w * 0.5) / 2 &&
+          Math.abs(bl.y - player.y) < (bl.h + player.h * 0.5) / 2) {
+        bullets.splice(i, 1);
+        damage();
+      }
     }
 
     // 敵が画面下到達 or プレイヤー接触
@@ -2601,8 +2994,13 @@
 
     if (bullets) bullets.forEach(drawBullet);
     if (items) items.forEach(drawItem);
+    if (boss) drawBoss();
     if (enemies) enemies.forEach(drawEnemy);
     if (onippi) drawOnippi();
+    // クローン軍団（プレイヤーの後ろに）
+    if (state === 'playing' && player && clones.length > 0) {
+      clones.forEach(drawClone);
+    }
     if (state === 'playing' && player) {
       // 無敵時間中は点滅
       const isInvincible = performance.now() < invincibleUntil;
@@ -2612,6 +3010,29 @@
     }
     if (particles) particles.forEach(drawParticle);
     if (popups) popups.forEach(drawPopup);
+
+    // クローンカウンター（ラスボス未登場中）
+    if (state === 'playing' && !bossBattleActive) {
+      const scale = Math.min(STAGE_W / 420, STAGE_H / 900);
+      const barW = STAGE_W * 0.55;
+      const barX = (STAGE_W - barW) / 2;
+      const barY = STAGE_H - 28;
+      const ratio = Math.min(1, killCount / BOSS_THRESHOLD);
+      // 背景
+      ctx.fillStyle = 'rgba(74,40,24,0.15)';
+      ctx.fillRect(barX, barY, barW, 8);
+      // 進捗
+      if (ratio > 0) {
+        ctx.fillStyle = ratio >= 0.8 ? '#ff1744' : '#ff6b35';
+        ctx.fillRect(barX, barY, barW * ratio, 8);
+      }
+      // ラベル
+      ctx.fillStyle = 'rgba(74,40,24,0.85)';
+      ctx.font = `900 ${11 * scale}px "Hiragino Maru Gothic ProN", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(`✕ お兄ちゃん ${killCount} / ${BOSS_THRESHOLD}`, STAGE_W / 2, barY - 2);
+    }
   }
 
   function loop() {
